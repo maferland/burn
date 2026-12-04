@@ -4,15 +4,18 @@ import ClaudeUsageKit
 
 @MainActor
 final class PullRequestExtensionTests: XCTestCase {
-    private func makeExtension() -> PullRequestExtension {
+    private func makeExtension(currentDate: @escaping () -> Date = Date.init) -> PullRequestExtension {
         PullRequestExtension(
             usageService: UsageService(settings: SettingsStore()),
-            hostStore: GitHostStore(defaults: UserDefaults(suiteName: #function)!)
+            hostStore: GitHostStore(defaults: UserDefaults(suiteName: #function)!),
+            currentDate: currentDate
         )
     }
 
-    private func pr(_ title: String, opened daysAgo: Int, merged: Bool = false) -> PullRequest {
-        let createdAt = Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date())!
+    private func pr(
+        _ title: String, opened daysAgo: Int, merged: Bool = false, relativeTo referenceDate: Date = Date()
+    ) -> PullRequest {
+        let createdAt = Calendar.current.date(byAdding: .day, value: -daysAgo, to: referenceDate)!
         return PullRequest(
             url: title, title: title, createdAt: createdAt,
             repository: .init(nameWithOwner: "contoso/web"),
@@ -37,17 +40,29 @@ final class PullRequestExtensionTests: XCTestCase {
         XCTAssertEqual(ext.openPRs.map(\.title), ["open"])
     }
 
-    /// Merged PRs are the half that stays scoped — "merged today" is still the interesting number.
-    /// Kept to a 3-day offset so the fixture can't accidentally cross a month boundary.
     func testMergedPRsStayScopedToThePeriod() {
-        let ext = makeExtension()
+        let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 12))!
+        let ext = makeExtension(currentDate: { now })
         ext.prs = [
-            pr("today", opened: 0, merged: true),
-            pr("earlier-this-month", opened: 3, merged: true),
+            pr("today", opened: 0, merged: true, relativeTo: now),
+            pr("earlier-this-month", opened: 3, merged: true, relativeTo: now),
+            pr("last-month", opened: 16, merged: true, relativeTo: now),
         ]
 
         XCTAssertEqual(ext.mergedPRs(for: .today).map(\.title), ["today"])
         XCTAssertEqual(ext.mergedPRs(for: .month).map(\.title).sorted(), ["earlier-this-month", "today"])
+    }
+
+    func testMergedPRsExcludePreviousMonthOnTheFirstDay() {
+        let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 12))!
+        let ext = makeExtension(currentDate: { now })
+        ext.prs = [
+            pr("today", opened: 0, merged: true, relativeTo: now),
+            pr("last-month", opened: 3, merged: true, relativeTo: now),
+        ]
+
+        XCTAssertEqual(ext.mergedPRs(for: .today).map(\.title), ["today"])
+        XCTAssertEqual(ext.mergedPRs(for: .month).map(\.title), ["today"])
     }
 
     /// The fix, end to end: five PRs open from last week must not vanish on a day nothing merged.
