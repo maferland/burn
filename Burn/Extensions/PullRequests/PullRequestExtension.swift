@@ -19,13 +19,19 @@ final class PullRequestExtension: BurnExtension {
     var lastRefresh: Date?
 
     let hostStore: GitHostStore
+    private let currentDate: () -> Date
 
     /// Set by the detail screen so the list can flash the row that just changed.
     var lastSavedHostId: UUID?
 
-    init(usageService: UsageService, hostStore: GitHostStore? = nil) {
+    init(
+        usageService: UsageService,
+        hostStore: GitHostStore? = nil,
+        currentDate: @escaping () -> Date = Date.init
+    ) {
         self.usageService = usageService
         self.hostStore = hostStore ?? GitHostStore()
+        self.currentDate = currentDate
     }
 
     /// Tokens are read inside the fetch, never here: a keychain prompt on the main actor freezes the UI.
@@ -44,7 +50,8 @@ final class PullRequestExtension: BurnExtension {
         errorMessage = nil
         // Re-read on every refresh: a token added or rebound since launch shouldn't need a restart.
         let plans = plans()
-        let monthStart = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: Date())) ?? Date()
+        let now = currentDate()
+        let monthStart = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: now)) ?? now
         // The rolling 7-day week window can reach into the previous month, so fetch from
         // whichever start is earlier — otherwise weekPRs undercounts near the start of a month.
         let fetchStart = min(monthStart, usageService.usageData.weekStart)
@@ -68,7 +75,7 @@ final class PullRequestExtension: BurnExtension {
             for id in results.compactMap(\.adoptedHostId) {
                 self.hostStore.clearLegacyAdoption(id)
             }
-            self.lastRefresh = Date()
+            self.lastRefresh = self.currentDate()
             self.isLoading = false
         }
     }
@@ -135,7 +142,7 @@ final class PullRequestExtension: BurnExtension {
 
     var todayPRs: [PullRequest] {
         let cal = Calendar.current
-        let today = Date()
+        let today = currentDate()
         return prs.filter { cal.isDate($0.effectiveDate, inSameDayAs: today) }
     }
 
@@ -148,7 +155,7 @@ final class PullRequestExtension: BurnExtension {
 
     var monthPRs: [PullRequest] {
         let cal = Calendar.current
-        let now = Date()
+        let now = currentDate()
         let monthComps = cal.dateComponents([.year, .month], from: now)
         return prs.filter {
             let prComps = cal.dateComponents([.year, .month], from: $0.effectiveDate)
@@ -179,7 +186,7 @@ final class PullRequestExtension: BurnExtension {
     /// cross-month data to average. "Typical" here is a run rate off month-to-date instead —
     /// how many PRs merge per day this month, scaled to the period.
     private var monthToDateMergedRate: Double? {
-        let elapsed = Calendar.current.component(.day, from: Date())
+        let elapsed = Calendar.current.component(.day, from: currentDate())
         guard elapsed > 0 else { return nil }
         return Double(mergedPRs(for: .month).count) / Double(elapsed)
     }
@@ -204,7 +211,7 @@ final class PullRequestExtension: BurnExtension {
             prs = monthPRs
             total = usageService.usageData.monthTotal
             typicalCount = monthToDateMergedRate.flatMap { rate in
-                Calendar.current.range(of: .day, in: .month, for: Date()).map { rate * Double($0.count) }
+                Calendar.current.range(of: .day, in: .month, for: currentDate()).map { rate * Double($0.count) }
             }
         }
         let merged = mergedPRs(in: prs).count
